@@ -1,0 +1,52 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Create project
+        run: |
+          flutter create --platforms=android --project-name notes_reminder app
+          cp main.dart app/lib/main.dart
+          cp pubspec.yaml app/pubspec.yaml
+          rm -rf app/test
+          if [ -f icon.png ]; then
+            mkdir app/assets && cp icon.png app/assets/
+            printf '\ndev_dependencies:\n  flutter_launcher_icons: ^0.14.1\nflutter_launcher_icons:\n  android: true\n  image_path: assets/icon.png\n' >> app/pubspec.yaml
+          fi
+      - name: Android settings
+        working-directory: app
+        run: |
+          cat > ../patch.py <<'PY'
+          import pathlib
+          m = pathlib.Path('android/app/src/main/AndroidManifest.xml')
+          perms = ''.join(f'<uses-permission android:name="android.permission.{p}"/>\n' for p in ('POST_NOTIFICATIONS', 'RECEIVE_BOOT_COMPLETED', 'SCHEDULE_EXACT_ALARM'))
+          pkg = 'com.dexterous.flutterlocalnotifications.ScheduledNotification'
+          rec = f'<receiver android:exported="false" android:name="{pkg}Receiver"/>\n<receiver android:exported="false" android:name="{pkg}BootReceiver"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>\n'
+          t = m.read_text().replace('<application', perms + '<application', 1)
+          m.write_text(t.replace('</application>', rec + '</application>'))
+          g = pathlib.Path('android/app/build.gradle.kts')
+          t = g.read_text().replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
+          g.write_text(t + '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n')
+          PY
+          python3 ../patch.py
+      - name: Build
+        working-directory: app
+        run: |
+          flutter pub get
+          if [ -f assets/icon.png ]; then dart run flutter_launcher_icons; fi
+          flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notes-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
